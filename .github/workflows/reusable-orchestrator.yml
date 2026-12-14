@@ -1,0 +1,78 @@
+name: Reusable AI PR Orchestrator
+
+on:
+  workflow_call:
+    inputs:
+      max_chars:
+        type: number
+        required: false
+        default: 8000
+      orchestrator_repo:
+        type: string
+        required: true
+      orchestrator_ref:
+        type: string
+        required: false
+        default: main
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      GROQ_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  orchestrate:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ziel-Repository auschecken
+        uses: actions/checkout@v4
+        with:
+          path: target-repo
+          fetch-depth: 0
+
+      - name: Zentrales Orchestrator-Skript laden
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.orchestrator_repo }}
+          ref: ${{ inputs.orchestrator_ref }}
+          path: orchestrator-repo
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Orchestrator ausführen
+        working-directory: target-repo
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+          HEAD_REF: ${{ github.sha }}
+          MAX_CHARS: ${{ inputs.max_chars }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python ../orchestrator-repo/scripts/orchestrator.py > ../review.md
+          cat ../review.md
+
+      - name: Kommentar am Pull Request posten
+        if: success() && hashFiles('review.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('review.md', 'utf8').trim();
+            if (!body || body === 'Kein relevanter Diff vorhanden.') return;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `### KI-Code-Review\n\n${body}`
+            });
